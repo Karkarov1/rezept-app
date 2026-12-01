@@ -61,7 +61,7 @@ void main() {
       'operationId':'cook-1','planId':plan['id'],
     });
     final after=await storage.read();
-    final amounts={for(final p in OfflineStore.rows(after['pantry'])):
+    final amounts={for(final p in OfflineStore.rows(after['pantry']))
       (p['foodName'] as String): (p['quantity'] as num).toDouble()};
     expect(amounts['Toastbrot'],50);
     expect(amounts['Gouda'],20);
