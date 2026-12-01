@@ -1,13 +1,19 @@
-# Mein Haushalt – Flutter Web-App
+# Mein Haushalt
 
-## Projektstand
+Offline-First Flutter-Web-App für Vorrat, Rezeptbuch und Wochenplanung.
 
-Die bisherige Version 0.4.0 enthält Rezeptbuch, Wochenplanung, Einkauf und Vorrat.
-**Achtung:** Die Haushaltsfunktionen der Version 0.4.0 benötigen noch das frühere Synology-FastAPI-Backend. Dieses Backend wurde deaktiviert/entfernt. Die geplante Offline-First-Neufassung ist **noch nicht implementiert**.
+## Stand
 
-### Entwicklung
+- Rezepte und Haushaltsdaten werden lokal in **IndexedDB** gespeichert, ohne NAS-Verbindung.
+- Beim ersten Start werden bisherige lokale Rezepte aus SharedPreferences importiert. Vorherige lokale Rezeptdaten bleiben als Rückfallebene bestehen.
+- Frühere NAS-Haushaltsdaten sind nur insoweit vorhanden, wie sie auf dem jeweiligen Gerät lokal als Wochen-Snapshot zwischengespeichert waren. Die entfernte NAS-Datenbank wird nicht abgefragt. Für vollständige historische Daten wurde die PostgreSQL-Sicherung separat aufbewahrt.
+- **Komplettbackup:** Rezeptbuch → Datensicherung → Backup erstellen; ZIP enthält alle lokalen Datensätze, Buchungen und Rezeptbilder mit SHA-256-Prüfsumme. Backup laden bietet zunächst eine Vorschau und einen Bestätigungsdialog.
+- Ein alter Rezepte-JSON-Export wird weiterhin unterstützt; er überschreibt beim Import nur Rezepte, nicht den übrigen lokalen Haushalt.
+- Jede Geräteinstallation hat weiterhin ihren eigenen Datenbestand. Ein neuer geräteübergreifender NAS-Abgleich ist **noch nicht implementiert**.
+- Haushaltsaufgaben sind in der App fälligkeitsbasiert; systemweite Push-Erinnerungen im Hintergrund fehlen noch.
+- Kassenzettel-OCR (Tesseract.js), Mindestbestände, Preisvergleiche und weiterführende Statistiken sind als weitere Funktionen vorgesehen.
 
-Flutter-Quellcode liegt jetzt direkt in `lib/` und `test/`. Für die Web-App wird das Flutter-Web-Gerüst in CI bei Bedarf generiert.
+## Entwicklungsumgebung
 
 ```bash
 flutter create --project-name rezept_app --platforms=web .
@@ -16,15 +22,8 @@ flutter test
 flutter run -d chrome
 ```
 
-Der GitHub-Actions-Workflow `.github/workflows/deploy.yml` testet Pull Requests und veröffentlicht auf `main` die GitHub-Pages-Web-App.
+GitHub Actions testet Änderungen im Pull Request, baut die Web-App und veröffentlicht nur bei Push auf `main` via GitHub Pages.
 
-### Sicherheit und Daten
+**Vor einer Browserdaten-Löschung oder Neuinstallation unbedingt das vollständige Backup herunterladen und die Wiederherstellung testen.**
 
-- Vor Änderungen, Cache-Löschungen oder Neuinstallationen lokale Rezeptdaten als JSON exportieren.
-- Die frühere PostgreSQL-Sicherung ist **kein direkt importierbares App-Backup**.
-- Keine Passwörter, API-Tokens, Benutzer-Sessions oder persönliche Backups in Git committen.
-- Die überarbeiteten Offline-First-Funktionen und der vollständige ZIP-Export aller App-Daten sind noch geplant.
-
-### Geplant
-
-Offline-First, optionaler NAS-Abgleich, vollständiges Backup/Restore, Rezeptbilder, OCR mit Tesseract.js, Statistik ab 2027, Mindestbestände, Haushaltsaufgaben und neues Branding.
+Keine Zugangsdaten, Sitzungen oder private Backups in Git committen.
