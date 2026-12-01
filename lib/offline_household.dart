@@ -64,7 +64,7 @@ class LocalHouseholdApi {
           .fold<double>(0, (total, p) => total + _num(p['quantity']));
       final toBuy = max(0.0, wanted - stock);
       if (toBuy <= 0.000001) continue;
-      final itemKey = 'auto:${entry.key}';
+      final itemKey = 'auto:$weekStart:${entry.key}';
       result.add({...entry.value,'key':itemKey,'toBuy':toBuy,
         'inStock':stock,'stockKnown':true,'manual':false,
         'trackStock':true,'checked':checked[itemKey] == true});
@@ -166,11 +166,14 @@ class LocalHouseholdApi {
           if (item['trackStock'] != false) {
             receive({'foodName':item['foodName'],'unit':item['unit'],
               'amount':item['toBuy'],'location':location,
-              'store':data['store'],'price':null},'purchase');
+              'store':data['store'],
+              'price':(data['prices'] as Map?)?[item['key']]},'purchase');
           } else {
             event('purchase',{'foodName':item['foodName'],
               'amount':item['toBuy'],'unit':item['unit'],
-              'store':data['store'],'price':null,'trackStock':false});
+              'store':data['store'],
+                'price':(data['prices'] as Map?)?[item['key']],
+                'trackStock':false});
           }
         }
         final ids = selected.where((item)=>item['manual']==true)
