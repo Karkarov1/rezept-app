@@ -381,6 +381,56 @@ class _HouseholdPageState extends State<HouseholdPage> {
     }
   }
 
+  Future<void> _minimum([Map<String,dynamic>? rule]) async {
+    final name=TextEditingController(text:rule?['foodName'] as String? ?? '');
+    final amount=TextEditingController(text:rule==null?'':_quantity(rule['amount']));
+    var unit=rule?['unit'] as String? ?? 'g';
+    final data=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(
+      builder:(ctx,change)=>AlertDialog(title:const Text('Mindestbestand'),
+        content:Column(mainAxisSize:MainAxisSize.min,children:[
+          TextField(controller:name,readOnly:rule!=null,decoration:const InputDecoration(labelText:'Artikel')),
+          TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),
+            decoration:const InputDecoration(labelText:'Menge (0 = entfernen)')),
+          DropdownButtonFormField<String>(value:unit,items:_units.map((x)=>DropdownMenuItem(value:x,child:Text(x))).toList(),
+            onChanged:rule!=null?null:(v){if(v!=null)change(()=>unit=v);}),
+        ]),actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Abbrechen')),
+          FilledButton(onPressed:(){
+            final n=double.tryParse(amount.text.replaceAll(',','.'));
+            if(name.text.trim().isNotEmpty && n!=null && n.isFinite && n>=0)
+              Navigator.pop(ctx,{'foodName':name.text.trim(),'unit':unit,'amount':n});
+          },child:const Text('Speichern')),
+        ])));
+    name.dispose();amount.dispose();
+    if(data!=null)await _command((api)=>api.householdPost('minimum/set',data));
+  }
+
+  Future<void> _waste(Map<String,dynamic> lot) async {
+    final amount=TextEditingController();
+    final n=await showDialog<double>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Entsorgen'),
+      content:TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),
+        decoration:InputDecoration(labelText:'Menge ('+(lot['unit'] as String)+')')),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Abbrechen')),
+        FilledButton(onPressed:(){
+          final v=double.tryParse(amount.text.replaceAll(',','.'));
+          if(v!=null && v.isFinite && v>0 && v<=(lot['quantity'] as num))Navigator.pop(ctx,v);
+        },child:const Text('Entsorgen'))]));
+    amount.dispose();
+    if(n!=null)await _idempotent('pantry/adjust',{'lotId':lot['id'],'delta':-n,'reason':'waste'});
+  }
+
+  String _expiry(Object? value){
+    final date=DateTime.tryParse(value?.toString()??'');
+    if(date==null)return '';
+    final now=DateTime.now();
+    final days=DateTime.utc(date.year,date.month,date.day).difference(
+      DateTime.utc(now.year,now.month,now.day)).inDays;
+    if(days<0)return ' · MHD überschritten';
+    if(days<=3)return ' · MHD bald erreicht';
+    return '';
+  }
+
   Widget _headerActions() => Column(children:[
     if(_pending) Card(color:Theme.of(context).colorScheme.errorContainer,child:Padding(
       padding:const EdgeInsets.all(12),child:Column(children:[
@@ -464,7 +514,7 @@ class _HouseholdPageState extends State<HouseholdPage> {
   }
 
   Widget _pantryTab() {
-    final lots=_list(_snapshot?['pantry']);
+    final lots=_list(_snapshot?['pantry'])..sort((a,b)=>(a['expiresOn']?.toString()??'9999').compareTo(b['expiresOn']?.toString()??'9999'));
     final prepared=_list(_snapshot?['prepared']);
     return ListView(padding:const EdgeInsets.all(14),children:[
       _headerActions(),
@@ -475,10 +525,17 @@ class _HouseholdPageState extends State<HouseholdPage> {
       if(lots.isEmpty)const ListTile(title:Text('Noch kein Vorrat erfasst')),
       for(final lot in lots)Card(child:ListTile(
         title:Text('${lot['foodName']} · ${_quantity(lot['quantity'])} ${lot['unit']}'),
-        subtitle:Text('${lot['location']}${lot['expiresOn']!=null?' · MHD ${lot['expiresOn']}':''}'),
-        trailing:IconButton(icon:const Icon(Icons.edit),tooltip:'Bestand korrigieren',
-          onPressed:_pending?null:()=>_adjust(lot)),
+        subtitle:Text('${lot['location']}${lot['expiresOn']!=null?' · MHD ${lot['expiresOn']}':''}${_expiry(lot['expiresOn'])}'),
+        trailing:Wrap(children:[IconButton(icon:const Icon(Icons.edit),tooltip:'Bestand ändern',
+          onPressed:_pending?null:()=>_adjust(lot)),IconButton(icon:const Icon(Icons.delete_outline),tooltip:'Entsorgen',onPressed:_pending?null:()=>_waste(lot))]),
       )),
+      const SizedBox(height:20),
+      Text('Mindestbestände',style:Theme.of(context).textTheme.titleMedium),
+      OutlinedButton.icon(onPressed:()=>_minimum(),icon:const Icon(Icons.add),label:const Text('Mindestbestand hinzufügen')),
+      for(final rule in _list(_snapshot?['minimumStocks']))ListTile(
+        title:Text(rule['foodName'].toString()),
+        subtitle:Text(_quantity(rule['amount'])+' '+rule['unit'].toString()),
+        trailing:IconButton(onPressed:()=>_minimum(rule),icon:const Icon(Icons.edit_outlined))),
       const SizedBox(height:20),
       Text('Fertige Portionen',style:Theme.of(context).textTheme.titleMedium),
       if(prepared.isEmpty)const ListTile(title:Text('Noch keine fertigen Portionen vorhanden.')),
