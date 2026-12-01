@@ -53,6 +53,7 @@ class Recipe {
     this.freezable = false,
     this.mealPrep = false,
     this.revision = 0,
+    this.photoDataUrl,
   });
 
   final String id;
@@ -69,6 +70,7 @@ class Recipe {
   final bool mealPrep;
   /// Version from NAS; 0 means unknown/local-only.
   final int revision;
+  final String? photoDataUrl;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -84,6 +86,7 @@ class Recipe {
         'freezable': freezable,
         'mealPrep': mealPrep,
         'revision': revision,
+        'photoDataUrl': photoDataUrl,
       };
 
   factory Recipe.fromJson(Map<String, dynamic> json) => Recipe(
@@ -102,6 +105,7 @@ class Recipe {
         freezable: json['freezable'] as bool? ?? false,
         mealPrep: json['mealPrep'] as bool? ?? false,
         revision: (json['revision'] as num?)?.toInt() ?? 0,
+        photoDataUrl: json['photoDataUrl'] as String?,
       );
 
   double get totalBaseWeightGrams => ingredients
