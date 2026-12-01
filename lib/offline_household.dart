@@ -151,7 +151,7 @@ class LocalHouseholdApi {
           'amount':amount,'trackStock':data['trackStock'] == true,'checked':false});
         break;
       case 'pantry/receive':
-        for (final line in _rows(data['lines'])) receive(line,'purchase');
+        for (final line in _rows(data['lines'])) receive(line,'inventory_in');
         break;
       case 'purchases/confirm':
         final keys = (data['checkedItemKeys'] as List? ?? []).cast<String>();
