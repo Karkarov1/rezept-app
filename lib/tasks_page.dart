@@ -146,6 +146,21 @@ class _StatisticsPageState extends State<StatisticsPage> {
       .fold<double>(0,(sum,e)=>sum+(e['price'] as num).toDouble());
     final settings=Map<String,dynamic>.from(_state!['settings'] as Map? ?? {});
     final budget=(settings['monthlyBudgetEuro'] as num?)?.toDouble();
+    final prices=events.where((e)=>e['kind']=='purchase' && e['price'] is num &&
+        e['amount'] is num && (e['amount'] as num)>0 &&
+        (e['store']?.toString().trim().isNotEmpty??false)).toList()
+      ..sort((a,b)=>b['occurredAt'].toString().compareTo(a['occurredAt'].toString()));
+    final latest=<String,Map<String,dynamic>>{};
+    for(final e in prices){
+      final key=e['foodName'].toString().trim().toLowerCase()+'|'+
+        e['unit'].toString()+'|'+e['store'].toString().trim().toLowerCase();
+      latest.putIfAbsent(key,()=>e);
+    }
+    final waste=<String,double>{};
+    for(final e in events.where((e)=>e['kind']=='waste')){
+      final key=e['foodName'].toString()+' · '+e['unit'].toString();
+      waste[key]=(waste[key]??0)+(e['amount'] as num).toDouble();
+    }
     return Scaffold(appBar:AppBar(title:const Text('Statistik')),
       body:ListView(padding:const EdgeInsets.all(14),children:[
         ListTile(title:const Text('Monatsbudget'),
@@ -157,7 +172,21 @@ class _StatisticsPageState extends State<StatisticsPage> {
           trailing:Text('${events.where((e)=>e['kind']=='purchase').length}')),
         ListTile(title:const Text('Verbrauchsbuchungen ab 2027'),
           trailing:Text('${events.where((e)=>e['kind']=='cooking'||e['kind']=='manual_consumption'||e['kind']=='eaten').length}')),
-        ListTile(title:const Text('Alle Buchungen ab 2027'),trailing:Text('${events.length}')),
+        if(budget!=null)ListTile(title:const Text('Budget verbleibend'),
+          trailing:Text((budget-spending).toStringAsFixed(2)+' €')),
+        ListTile(title:const Text('Alle Buchungen ab 2027'),trailing:Text(events.length.toString())),
+        const Divider(),
+        Text('Preisvergleich',style:Theme.of(context).textTheme.titleMedium),
+        if(latest.isEmpty)const ListTile(title:Text('Keine Vergleichspreise')),
+        for(final e in latest.values)ListTile(
+          title:Text(e['foodName'].toString()),
+          subtitle:Text(e['store'].toString()+' · '+e['occurredAt'].toString().substring(0,10)),
+          trailing:Text(((e['price'] as num)/(e['amount'] as num)*
+            (['g','ml'].contains(e['unit'])?1000:1)).toStringAsFixed(2)+' €/'+
+            (e['unit']=='g'?'kg':e['unit']=='ml'?'l':e['unit'].toString()))),
+        const Divider(),
+        Text('Entsorgt',style:Theme.of(context).textTheme.titleMedium),
+        for(final e in waste.entries)ListTile(title:Text(e.key),trailing:Text(e.value.toStringAsFixed(2))),
       ]));
   }
 }
