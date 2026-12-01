@@ -1,14 +1,16 @@
-import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_selector/file_selector.dart';
 
-import 'backup.dart';
+import 'full_backup.dart';
+import 'offline_store.dart';
+import 'tasks_page.dart';
 
 import 'recipe.dart';
 import 'recipe_store.dart';
-import 'nas_sync_page.dart';
-import 'nas_sync_engine.dart';
+
 import 'household_page.dart';
 import 'sync_plan.dart';
 
@@ -22,7 +24,7 @@ class RezeptApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'Meine Rezepte',
+        title: 'Mein Haushalt',
         debugShowCheckedModeBanner: false,
         themeMode: ThemeMode.system,
         theme: ThemeData(
@@ -44,8 +46,49 @@ class RezeptApp extends StatelessWidget {
             contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 13),
           ),
         ),
-        home: const RecipeHomePage(),
+        home: const DashboardPage(),
       );
+}
+
+class DashboardPage extends StatelessWidget {
+  const DashboardPage({super.key});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Mein Haushalt')),
+    body: Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 650),
+      child: ListView(padding: const EdgeInsets.all(18), children: [
+        const SizedBox(height: 22),
+        _tile(context,'Vorrat',Icons.inventory_2_outlined,
+          const HouseholdPage(initialTab:2)),
+        _tile(context,'Rezeptbuch',Icons.menu_book_outlined,
+          const RecipeHomePage()),
+        _tile(context,'Wochenplanung',Icons.calendar_month_outlined,
+          const HouseholdPage(initialTab:0)),
+      ]))),
+    bottomNavigationBar: NavigationBar(selectedIndex:0,
+      destinations: const [NavigationDestination(icon:Icon(Icons.home_outlined),label:'Start'),
+        NavigationDestination(icon:Icon(Icons.shopping_cart_outlined),label:'Einkauf'),
+        NavigationDestination(icon:Icon(Icons.checklist),label:'Aufgaben'),
+        NavigationDestination(icon:Icon(Icons.bar_chart_outlined),label:'Statistik')],
+      onDestinationSelected:(tab) {
+        if(tab==1) Navigator.push(context,MaterialPageRoute(
+          builder:(_)=>const HouseholdPage(initialTab:1)));
+        if(tab==2) Navigator.push(context,MaterialPageRoute(
+          builder:(_)=>const TasksPage()));
+        if(tab==3) Navigator.push(context,MaterialPageRoute(
+          builder:(_)=>const StatisticsPage()));
+      }),
+  );
+
+  Widget _tile(BuildContext context,String title,IconData icon,Widget target) =>
+    Card(margin:const EdgeInsets.only(bottom:14),child:ListTile(
+      contentPadding:const EdgeInsets.symmetric(horizontal:24,vertical:18),
+      leading:Icon(icon,size:30),title:Text(title,
+        style:Theme.of(context).textTheme.titleLarge),
+      trailing:const Icon(Icons.chevron_right),
+      onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>target)),
+    ));
 }
 
 class RecipeHomePage extends StatefulWidget {
@@ -55,11 +98,7 @@ class RecipeHomePage extends StatefulWidget {
   State<RecipeHomePage> createState() => _RecipeHomePageState();
 }
 
-class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObserver {
-  final NasSyncEngine _nas = NasSyncEngine();
-  bool _syncing = false;
-  bool _syncAgain = false;
-  String? _lastSyncError;
+class _RecipeHomePageState extends State<RecipeHomePage> {
 
   final RecipeStore _store = RecipeStore();
   final TextEditingController _searchController = TextEditingController();
@@ -70,38 +109,13 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _load().then((_) => _autoSync());
+    _load();
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _searchController.dispose();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _autoSync();
-  }
-
-  Future<void> _autoSync() async {
-    if (_syncing) { _syncAgain = true; return; }
-    if (await _nas.savedSession() == null || !mounted) return;
-    setState(() { _syncing = true; _lastSyncError = null; });
-    try {
-      await _nas.synchronize();
-      await _load();
-    } catch (e) {
-      if (mounted) setState(() => _lastSyncError = '$e');
-    } finally {
-      if (mounted) setState(() => _syncing = false);
-      if (_syncAgain) {
-        _syncAgain = false;
-        if (mounted) unawaited(_autoSync());
-      }
-    }
   }
 
   Future<void> _load() async {
@@ -123,7 +137,6 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
     }
     await _store.save(updated);
     if (mounted) setState(() => _recipes = updated);
-    unawaited(_autoSync());
   }
 
   Future<void> _upsertEdited(Recipe edited, Recipe originallyOpened) async {
@@ -140,16 +153,6 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
     final updated = List<Recipe>.from(_recipes ?? [])..removeWhere((e) => e.id == id);
     await _store.save(updated);
     if (mounted) setState(() => _recipes = updated);
-    unawaited(_autoSync());
-  }
-
-  Future<void> _openNasSync() async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => NasSyncPage(
-        engine: _nas, onDataChanged: _load,
-      )),
-    );
-    if (mounted) await _load();
   }
 
   void _showMessage(String text) {
@@ -158,65 +161,35 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
   }
 
   Future<void> _exportBackup() async {
-    final recipes = _recipes;
-    if (recipes == null) return;
     try {
-      await exportRecipeBackup(recipes);
-      _showMessage('Backup wurde zum Herunterladen bereitgestellt. Bitte Datei aufbewahren.');
-    } catch (e) {
-      _showMessage('Export fehlgeschlagen: $e');
-    }
+      await FullBackup.download();
+      _showMessage('Backup erstellt.');
+    } catch (e) { _showMessage('Backup fehlgeschlagen: $e'); }
   }
 
   Future<void> _importBackup() async {
     try {
-      // The picker must be opened directly from the user's menu action.
-      final backup = await selectRecipeBackup();
+      final backup = await FullBackup.choose();
       if (backup == null || !mounted) return;
-
-      final shouldRestore = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Backup wiederherstellen?'),
-          content: Text(
-            'Die Datei enthält ${backup.length} '
-            '${backup.length == 1 ? 'Rezept' : 'Rezepte'}. '
-            'Beim Wiederherstellen werden ALLE derzeit lokal gespeicherten '
-            'Rezepte (${_recipes?.length ?? 0}) ersetzt. '
-            'Erstelle vorher ein Backup deiner aktuellen Rezepte, falls du sie behalten möchtest.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Abbrechen'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Ersetzen'),
-            ),
-          ],
-        ),
-      );
-      if (shouldRestore != true || !mounted) return;
-      await _store.save(backup);
-      await _nas.resetBaselineForRestoredBackup();
-      if (!mounted) return;
+      final message = backup.recipesOnly
+        ? 'Altes JSON: ${backup.recipeCount} Rezepte importieren? Andere Daten bleiben erhalten.'
+        : '${backup.recipeCount} Rezepte, ${backup.journalCount} Buchungen. '
+          'ALLE lokalen Daten werden ersetzt. Aktuellen Stand zuvor sichern.';
+      final yes = await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Backup wiederherstellen?'),content:Text(message),
+        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Abbrechen')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Wiederherstellen'))]));
+      if (yes != true || !mounted) return;
+      if (backup.recipesOnly) {
+        await OfflineStore.instance.update((state){state['recipes'] = backup.data['recipes'];});
+      } else {
+        await OfflineStore.instance.replace(backup.data);
+      }
       _searchController.clear();
-      setState(() {
-        _recipes = backup;
-        _query = '';
-      });
-      _showMessage('${backup.length} Rezepte wiederhergestellt.');
-    } catch (e) {
-      _showMessage('Import fehlgeschlagen: $e');
-    }
-  }
-
-  void _showError(Object error) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Speichern fehlgeschlagen: $error')),
-    );
+      setState((){_query='';});
+      await _load();
+      _showMessage('Backup wiederhergestellt.');
+    } catch (e) { _showMessage('Wiederherstellung fehlgeschlagen: $e'); }
   }
 
   Future<void> _add() async {
@@ -257,27 +230,12 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
       ..sort((a, b) => a.title.compareTo(b.title));
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Meine Rezepte'),
+        title: const Text('Rezeptbuch'),
         actions: [
-          if (_syncing) const Center(child: SizedBox(width: 18, height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2))),
-          if (_lastSyncError != null)
-            IconButton(tooltip: 'NAS momentan nicht erreichbar – Rezepte bleiben lokal',
-              icon: const Icon(Icons.cloud_off_outlined),
-              onPressed: () => _showMessage('NAS-Abgleich ausstehend. Öffne die Synchronisierung.')),
           IconButton(
-            tooltip: 'Wochenplan, Einkaufen und Vorrat',
-            icon: const Icon(Icons.calendar_month_outlined),
-            onPressed: _recipes == null ? null : () async {
-              await Navigator.of(context).push<void>(
-                MaterialPageRoute(builder: (_) => const HouseholdPage()),
-              );
-            },
-          ),
-          IconButton(
-            tooltip: 'Synology-Abgleich',
-            onPressed: _recipes == null ? null : _openNasSync,
-            icon: const Icon(Icons.cloud_sync_outlined),
+            tooltip:'Wochenplanung',icon:const Icon(Icons.calendar_month_outlined),
+            onPressed:()=>Navigator.push(context,MaterialPageRoute(
+              builder:(_)=>const HouseholdPage(initialTab:0))),
           ),
           PopupMenuButton<String>(
             tooltip: 'Datensicherung',
@@ -295,7 +253,7 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
                 value: 'export',
                 child: ListTile(
                   leading: Icon(Icons.download_outlined),
-                  title: Text('Backup exportieren'),
+                  title: Text('Backup erstellen'),
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
@@ -303,7 +261,7 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
                 value: 'import',
                 child: ListTile(
                   leading: Icon(Icons.upload_file_outlined),
-                  title: Text('Backup importieren'),
+                  title: Text('Backup laden'),
                   contentPadding: EdgeInsets.zero,
                 ),
               ),
@@ -339,22 +297,8 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
                   : ListView(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
                       children: [
-                        Card(
-                          child: ListTile(
-                            leading: const Icon(Icons.calendar_month_outlined),
-                            title: const Text('Wochenplan, Einkauf & Vorrat'),
-                            subtitle: const Text('Wochenmenü planen, einkaufen und gekocht abhaken'),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => Navigator.of(context).push<void>(
-                              MaterialPageRoute(builder: (_) => const HouseholdPage()),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Text('Rezeptbuch', style: Theme.of(context).textTheme.headlineMedium),
-                        const SizedBox(height: 4),
-                        const Text('Rezepte manuell verwalten – ohne KI-Import.'),
-                        const SizedBox(height: 18),
+                        Text('Rezepte',style:Theme.of(context).textTheme.headlineMedium),
+                        const SizedBox(height:12),
                         TextField(
                           controller: _searchController,
                           decoration: const InputDecoration(
@@ -373,7 +317,11 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
                           ),
                         ...matching.map((recipe) => Card(
                               child: ListTile(
-                                leading: const CircleAvatar(child: Icon(Icons.restaurant_menu)),
+                                leading: recipe.photoDataUrl == null
+                            ? const CircleAvatar(child:Icon(Icons.restaurant_menu))
+                            : ClipRRect(borderRadius:BorderRadius.circular(8),
+                                child:Image.memory(base64Decode(recipe.photoDataUrl!.split(',').last),
+                                  width:52,height:52,fit:BoxFit.cover)),
                                 title: Text(recipe.title),
                                 subtitle: Text(
                                   '${recipe.category} · ${recipe.basePortions} '
@@ -384,14 +332,6 @@ class _RecipeHomePageState extends State<RecipeHomePage> with WidgetsBindingObse
                                 onTap: () => _open(recipe),
                               ),
                             )),
-                        const SizedBox(height: 12),
-                        const Text(
-                          'Rezepte bleiben lokal verfügbar. '
-                          'Neue und bearbeitete Rezepte werden bei erreichbarer NAS automatisch abgeglichen. '
-                          'Konflikte und Löschungen müssen manuell geprüft werden. '
-                          'Nutze weiterhin den JSON-Backup-Export.',
-                          style: TextStyle(fontSize: 12),
-                        ),
                       ],
                     ),
         ),
@@ -624,6 +564,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
   late String _category;
   late bool _freezable;
   late bool _mealPrep;
+  String? _photoDataUrl;
   late List<IngredientDraft> _ingredients;
   bool _saving = false;
 
@@ -645,6 +586,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
     _category = _categories.contains(r?.category) ? r!.category : 'Sonstiges';
     _freezable = r?.freezable ?? false;
     _mealPrep = r?.mealPrep ?? false;
+    _photoDataUrl = r?.photoDataUrl;
     _ingredients = r == null
         ? [IngredientDraft.fromLine(null)]
         : r.ingredients.map((e) => IngredientDraft.fromLine(e)).toList();
@@ -677,6 +619,23 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => draft.dispose());
   }
 
+  Future<void> _pickPhoto() async {
+    const group = XTypeGroup(label:'Foto',extensions:['jpg','jpeg','png','webp'],
+      mimeTypes:['image/jpeg','image/png','image/webp']);
+    final file = await openFile(acceptedTypeGroups:[group]);
+    if (file == null) return;
+    if (await file.length() > 3 * 1024 * 1024) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content:Text('Foto maximal 3 MB.')));
+      return;
+    }
+    final bytes=await file.readAsBytes();
+    final ext=file.name.toLowerCase();
+    final mime=ext.endsWith('.png')?'image/png':
+        ext.endsWith('.webp')?'image/webp':'image/jpeg';
+    if (mounted) setState(()=>_photoDataUrl='data:$mime;base64,${base64Encode(bytes)}');
+  }
+
   void _save() {
     if (_saving || !_formKey.currentState!.validate()) return;
     if (_ingredients.isEmpty) {
@@ -699,6 +658,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
       preparation: _preparation.text.trim(),
       freezable: _freezable,
       mealPrep: _mealPrep,
+      photoDataUrl: _photoDataUrl,
     );
     Navigator.of(context).pop(recipe);
   }
@@ -716,6 +676,14 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 100),
               children: [
+                Row(children:[
+                  OutlinedButton.icon(onPressed:_pickPhoto,icon:const Icon(Icons.add_a_photo_outlined),
+                    label:const Text('Foto hinzufügen')),
+                  if (_photoDataUrl != null) TextButton(
+                    onPressed:()=>setState(()=>_photoDataUrl=null),child:const Text('Foto entfernen')),
+                ]),
+                if (_photoDataUrl != null) Padding(padding:const EdgeInsets.symmetric(vertical:10),
+                  child:Image.memory(base64Decode(_photoDataUrl!.split(',').last),height:160)),
                 Text('Grunddaten', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 12),
                 TextFormField(
@@ -809,12 +777,6 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
                     padding: EdgeInsets.symmetric(vertical: 14),
                     child: Text('Rezept speichern'),
                   ),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Prototyp: Speicherung lokal pro Gerät/Browser. '
-                  'Ein Vorratsabzug erfolgt hier noch nicht.',
-                  style: TextStyle(fontSize: 12),
                 ),
               ],
             ),
