@@ -33,6 +33,7 @@ jobs:
           rm -f test/widget_test.dart
           flutter pub get
           flutter test
+          flutter test --platform chrome test/offline_test.dart
           flutter build web --release --base-href "/${{ github.event.repository.name }}/"
       - name: GitHub Pages konfigurieren
         if: github.event_name != 'pull_request'
