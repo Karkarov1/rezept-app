@@ -96,4 +96,42 @@ void main() {
     expect(purchase['price'],4.99);
     expect(purchase['store'],'Drogerie');
   });
+
+  test('minimum stock creates suggestion and disappears when stocked', () async {
+    await service.householdPost('minimum/set',{
+      'foodName':'Reis','unit':'g','amount':500,
+    });
+    var snapshot=await service.householdGet('bootstrap?weekStart=2027-01-04');
+    expect(OfflineStore.rows(snapshot['shopping']).single['toBuy'],500);
+    await service.householdPost('pantry/receive',{'lines':[
+      {'foodName':'Reis','unit':'g','amount':200},
+    ]});
+    snapshot=await service.householdGet('bootstrap?weekStart=2027-01-04');
+    expect(OfflineStore.rows(snapshot['shopping']).single['toBuy'],300);
+    await service.householdPost('pantry/receive',{'lines':[
+      {'foodName':'Reis','unit':'g','amount':300},
+    ]});
+    snapshot=await service.householdGet('bootstrap?weekStart=2027-01-04');
+    expect(OfflineStore.rows(snapshot['shopping']),isEmpty);
+  });
+
+  test('disposal is separate from consumption and cannot overdraw stock', () async {
+    await service.householdPost('pantry/receive',{'lines':[
+      {'foodName':'Milch','unit':'ml','amount':1000},
+    ]});
+    final before=await storage.read();
+    final id=OfflineStore.rows(before['pantry']).single['id'];
+    await service.householdPost('pantry/adjust',{
+      'lotId':id,'delta':-250,'reason':'waste','operationId':'waste1',
+    });
+    await service.householdPost('pantry/adjust',{
+      'lotId':id,'delta':-250,'reason':'waste','operationId':'waste1',
+    });
+    final after=await storage.read();
+    expect(OfflineStore.rows(after['pantry']).single['quantity'],750);
+    expect(OfflineStore.rows(after['journal']).where((e)=>e['kind']=='waste').length,1);
+    await expectLater(service.householdPost('pantry/adjust',{
+      'lotId':id,'delta':-1000,'reason':'waste',
+    }),throwsFormatException);
+  });
 }
