@@ -4,36 +4,31 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'nas_api.dart';
-import 'nas_sync_engine.dart';
+import 'offline_household.dart';
 import 'recipe.dart';
 import 'recipe_store.dart';
 
-/// Week planning + shopping + pantry. Uses existing Tailscale-only API and user
-/// session. Reads may be cached offline; writes are only acknowledged by NAS.
-/// Inventory mutations persist their operation UUID until successfully confirmed
-/// so retrying after a network timeout cannot double-book a purchase/cooking.
+/// Week planning, shopping and pantry. All writes are LOCAL transactions.
+/// Operation IDs protect against accidental duplicate booking.
 class HouseholdPage extends StatefulWidget {
-  const HouseholdPage({super.key});
+  const HouseholdPage({super.key, this.initialTab = 0});
+  final int initialTab;
 
   @override
   State<HouseholdPage> createState() => _HouseholdPageState();
 }
 
 class _HouseholdPageState extends State<HouseholdPage> {
-  static const _pendingKey = 'rezept_household_pending_operation_v1';
-  static const _cachePrefix = 'rezept_household_cache_v1_';
+  static const _pendingKey = 'mein_haushalt_pending_local_v2';
   static const _meals = ['Frühstück', 'Mittagessen', 'Abendessen', 'Snack'];
   static const _locations = ['Vorrat', 'Kühlschrank', 'Gefrierfach', 'Sonstiges'];
   static const _units = ['g', 'ml', 'pcs'];
 
-  final NasSyncEngine _sync = NasSyncEngine();
-  NasApiClient? _api;
+  final LocalHouseholdApi _api = LocalHouseholdApi();
   List<Recipe> _recipes = [];
   Map<String, dynamic>? _snapshot;
   DateTime _week = _monday(DateTime.now());
   bool _loading = true;
-  bool _cached = false;
   String? _message;
   bool _pending = false;
 
@@ -69,44 +64,28 @@ class _HouseholdPageState extends State<HouseholdPage> {
 
   @override
   void dispose() {
-    _api?.close();
     super.dispose();
   }
 
   Future<void> _initialize() async {
-    _recipes = await RecipeStore().load();
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('$_cachePrefix${_date(_week)}');
-    if (raw != null) {
-      try {
-        _snapshot = Map<String, dynamic>.from(jsonDecode(raw) as Map);
-        _cached = true;
-      } catch (_) {}
+    try {
+      _recipes = await RecipeStore().load();
+      final prefs = await SharedPreferences.getInstance();
+      _pending = prefs.containsKey(_pendingKey);
+      await _refresh();
+    } catch (e) {
+      if (mounted) setState(() { _loading = false; _message = '$e'; });
     }
-    _pending = prefs.containsKey(_pendingKey);
-    final session = await _sync.savedSession();
-    if (!mounted) return;
-    if (session == null) {
-      setState(() {
-        _loading = false;
-        _message = 'Bitte zuerst über das Wolkensymbol im Rezeptbuch anmelden.';
-      });
-      return;
-    }
-    _api = NasApiClient(session.address)..restoreToken(session.token);
-    await _refresh();
   }
 
   Future<void> _refresh() async {
-    if (_api == null) return;
+    if (!mounted) return;
     setState(() { _loading = true; _message = null; });
     try {
-      final result = await _api!.householdGet('bootstrap?weekStart=${_date(_week)}');
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('$_cachePrefix${_date(_week)}', jsonEncode(result));
-      if (mounted) setState(() { _snapshot = result; _cached = false; });
+      final result = await _api.householdGet('bootstrap?weekStart=${_date(_week)}');
+      if (mounted) setState(() => _snapshot = result);
     } catch (e) {
-      if (mounted) setState(() { _cached = _snapshot != null; _message = 'NAS nicht erreichbar: $e'; });
+      if (mounted) setState(() => _message = '$e');
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -116,13 +95,11 @@ class _HouseholdPageState extends State<HouseholdPage> {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _command(Future<dynamic> Function(NasApiClient api) send) async {
-    final api = _api;
-    if (api == null) { _notice('Bitte zuerst am NAS-Konto anmelden.'); return; }
+  Future<void> _command(Future<dynamic> Function(LocalHouseholdApi api) send) async {
     try {
-      await send(api);
+      await send(_api);
       await _refresh();
-    } catch (e) { _notice('Änderung nicht bestätigt: $e'); }
+    } catch (e) { _notice('Nicht gespeichert: $e'); }
   }
 
   Future<void> _idempotent(String path, Map<String, dynamic> data) async {
@@ -139,28 +116,26 @@ class _HouseholdPageState extends State<HouseholdPage> {
   }
 
   Future<void> _retryPending() async {
-    final api = _api;
-    if (api == null) { _notice('Keine aktive NAS-Sitzung'); return; }
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_pendingKey);
     if (raw == null) { if (mounted) setState(() => _pending = false); return; }
     try {
       final pending = Map<String, dynamic>.from(jsonDecode(raw) as Map);
-      await api.householdPost(pending['path'] as String,
+      await _api.householdPost(pending['path'] as String,
           Map<String, dynamic>.from(pending['body'] as Map));
       await prefs.remove(_pendingKey);
       if (mounted) setState(() => _pending = false);
       await _refresh();
-      _notice('Buchung erfolgreich auf der NAS gespeichert.');
+      _notice('Lokal gespeichert.');
     } catch (e) {
-      _notice('Buchung nicht bestätigt: $e. Du kannst sie mit derselben ID wiederholen.');
+      _notice('Buchung fehlgeschlagen: $e');
     }
   }
 
   Future<void> _discardPending() async {
     final yes = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
       title: const Text('Offenen Vorgang verwerfen?'),
-      content: const Text('Wenn die NAS den Vorgang bereits verarbeitet hat, bleibt die Buchung bestehen. Vor erneutem Einkaufen oder Kochen deshalb den Bestand prüfen.'),
+      content: const Text('Lokal gespeicherte Buchungen bleiben bestehen. Nur nicht ausgeführte Vorgänge verwerfen.'),
       actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Zurück')),
         FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Verwerfen'))],
     ));
@@ -272,10 +247,10 @@ class _HouseholdPageState extends State<HouseholdPage> {
   }
 
   Future<void> _addManual() async {
-    final food=TextEditingController();final amount=TextEditingController();var unit='g';
+    final food=TextEditingController();final amount=TextEditingController();var unit='g';var trackStock=true;
     final data=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(
       builder:(ctx,change)=>AlertDialog(title:const Text('Zur Einkaufsliste hinzufügen'),
-        content:Column(children:[
+        content:Column(mainAxisSize:MainAxisSize.min,children:[
           TextField(controller:food,decoration:const InputDecoration(labelText:'Artikel')),
           const SizedBox(height:12),
           TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(decimal:true),
@@ -283,11 +258,13 @@ class _HouseholdPageState extends State<HouseholdPage> {
           const SizedBox(height:12),
           DropdownButtonFormField<String>(value:unit,items:_units.map((x)=>DropdownMenuItem(value:x,child:Text(x))).toList(),
             onChanged:(v){if(v!=null)change(()=>unit=v);}),
+          CheckboxListTile(value:trackStock,onChanged:(v)=>change(()=>trackStock=v??false),
+            title:const Text('Im Vorrat führen'),controlAffinity:ListTileControlAffinity.leading),
         ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Abbrechen')),
           FilledButton(onPressed:(){
             final n=double.tryParse(amount.text.replaceAll(',','.'));
             if(food.text.trim().isNotEmpty && n!=null && n>0 && n.isFinite)
-              Navigator.pop(ctx,{'itemName':food.text.trim(),'weekStart':_date(_week),'amount':n,'unit':unit});
+              Navigator.pop(ctx,{'itemName':food.text.trim(),'weekStart':_date(_week),'amount':n,'unit':unit,'trackStock':trackStock});
           },child:const Text('Hinzufügen'))] )));
     food.dispose();amount.dispose();
     if(data!=null)await _command((api)=>api.householdPost('shopping/manual',data));
@@ -303,13 +280,8 @@ class _HouseholdPageState extends State<HouseholdPage> {
     if(location==null)return;
     if(!await _confirm('Einkauf bestätigen',
       '${selected.length} Artikel als tatsächlich gekauft buchen? Es werden nur die angezeigten Mengen erfasst.'))return;
-    final lines=selected.map((x)=>{'foodName':x['foodName'],'amount':x['toBuy'],
-      'unit':x['unit'],'location':location,'expiresOn':null}).toList();
-    final manualIds=selected.where((x)=>x['manual']==true)
-        .map((x)=>(x['key'] as String).substring(7)).toList();
-    await _idempotent('purchases/confirm',{'lines':lines,'manualItemIds':manualIds,
-      'weekStart':_date(_week),'checkedItemKeys':selected.map((x)=>x['key']).toList()});
-    // Manuelle Einträge bleiben absichtlich erhalten, bis sie gezielt gelöscht werden.
+    await _idempotent('purchases/confirm',{
+      'weekStart':_date(_week),'location':location,'checkedItemKeys':selected.map((x)=>x['key']).toList()});
   }
 
   Future<void> _cook(Map<String,dynamic> plan) async {
@@ -338,7 +310,7 @@ class _HouseholdPageState extends State<HouseholdPage> {
     final count=TextEditingController(text:'1');
     final result=await showDialog<Map<String,dynamic>>(context:context,builder:(ctx)=>StatefulBuilder(
       builder:(ctx,change)=>AlertDialog(title:const Text('Fertige Portionen umlagern'),
-        content:Column(children:[
+        content:Column(mainAxisSize:MainAxisSize.min,children:[
           TextField(controller:count,keyboardType:TextInputType.number,
             decoration:InputDecoration(labelText:'Portionen (max. ${batch['portions']})')),
           const SizedBox(height:12),
@@ -359,7 +331,7 @@ class _HouseholdPageState extends State<HouseholdPage> {
     final amount=TextEditingController(text:'0');
     final n=await showDialog<double>(context:context,builder:(ctx)=>AlertDialog(
       title:const Text('Bestand korrigieren'),
-      content:Column(children:[
+      content:Column(mainAxisSize:MainAxisSize.min,children:[
         Text('Aktuell ${_quantity(lot['quantity'])} ${lot['unit']}; Vorzeichen + oder − eingeben.'),
         const SizedBox(height:12),
         TextField(controller:amount,keyboardType:const TextInputType.numberWithOptions(signed:true,decimal:true),
@@ -379,14 +351,12 @@ class _HouseholdPageState extends State<HouseholdPage> {
   Widget _headerActions() => Column(children:[
     if(_pending) Card(color:Theme.of(context).colorScheme.errorContainer,child:Padding(
       padding:const EdgeInsets.all(12),child:Column(children:[
-        const Text('Ein Vorgang ist noch nicht bestätigt. Nicht mit neuer Vorgangs-ID wiederholen.'),
+        const Text('Offene Buchung'),
         Wrap(spacing:8,children:[
-          TextButton.icon(onPressed:_retryPending,icon:const Icon(Icons.refresh),label:const Text('Mit gleicher ID wiederholen')),
+          TextButton.icon(onPressed:_retryPending,icon:const Icon(Icons.refresh),label:const Text('Wiederholen')),
           TextButton(onPressed:_discardPending,child:const Text('Bewusst verwerfen')),
         ])
       ]))),
-    if(_cached) const ListTile(leading:Icon(Icons.wifi_off),
-      title:Text('Offline-Kopie – nur lesen'),subtitle:Text('Plan, Einkauf und Vorrat können erst bei NAS-Verbindung geändert werden.')),
     if(_message!=null) Padding(padding:const EdgeInsets.all(10),child:Text(_message!)),
   ]);
 
@@ -402,10 +372,10 @@ class _HouseholdPageState extends State<HouseholdPage> {
         IconButton(onPressed:(){setState(()=>_week=_week.add(const Duration(days:7)));_refresh();},
           icon:const Icon(Icons.chevron_right)),
       ]),
-      FilledButton.icon(onPressed:_cached||_api==null?null:_addPlan,
+      FilledButton.icon(onPressed:_pending?null:_addPlan,
         icon:const Icon(Icons.add),label:const Text('Mahlzeit einplanen')),
       const SizedBox(height:12),
-      if(plans.isEmpty)const ListTile(title:Text('Noch keine Mahlzeiten geplant.')),
+      if(plans.isEmpty)const ListTile(title:Text('Noch keine Planung')),
       for(final plan in plans)Card(child:Padding(padding:const EdgeInsets.all(12),
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text('${plan['plannedOn']} · ${plan['mealType']}',style:Theme.of(context).textTheme.labelLarge),
@@ -416,18 +386,17 @@ class _HouseholdPageState extends State<HouseholdPage> {
             style:Theme.of(context).textTheme.bodySmall),
           Wrap(spacing:8,children:[
             if(plan['source']=='cook' && plan['status']=='planned')
-              TextButton.icon(onPressed:_cached?null:()=>_cook(plan),
+              TextButton.icon(onPressed:()=>_cook(plan),
                 icon:const Icon(Icons.restaurant),label:const Text('Gekocht')),
             if(plan['status']=='planned')
-              TextButton.icon(onPressed:_cached?null:()async{
+              TextButton.icon(onPressed:()async{
                 if(await _confirm('Plan entfernen','Diese Planung entfernen? Es wird kein Bestand verändert.')){
                   await _command((api)=>api.householdDelete('plans/${plan['id']}'));
                 }
               },icon:const Icon(Icons.delete_outline),label:const Text('Entfernen')),
           ])
         ]))),
-      const SizedBox(height:20),
-      const Text('Nur ein bestätigter Kochvorgang verändert den Vorrat. Eine Planung allein bucht nichts ab.'),
+
     ]);
   }
 
@@ -437,11 +406,11 @@ class _HouseholdPageState extends State<HouseholdPage> {
       _headerActions(),
       Text('Einkaufsliste für ${_date(_week)}',style:Theme.of(context).textTheme.titleMedium),
       const SizedBox(height:10),
-      OutlinedButton.icon(onPressed:_cached?null:_addManual,icon:const Icon(Icons.add),
-        label:const Text('Artikel manuell ergänzen')),
-      if(items.isEmpty)const ListTile(title:Text('Nichts einzukaufen.')),
+      OutlinedButton.icon(onPressed:_addManual,icon:const Icon(Icons.add),
+        label:const Text('Artikel hinzufügen')),
+      if(items.isEmpty)const ListTile(title:Text('Liste leer')),
       for(final item in items)Card(child:Column(children:[
-        CheckboxListTile(value:item['checked']==true,onChanged:_cached?null:(v) async {
+        CheckboxListTile(value:item['checked']==true,onChanged:(v) async {
           await _command((api)=>api.householdPut('shopping/check',{
             'weekStart':_date(_week),'itemKey':item['key'],'checked':v==true}));
         },title:Text('${item['foodName']} – ${_quantity(item['toBuy'])} ${item['unit']}'),
@@ -450,15 +419,14 @@ class _HouseholdPageState extends State<HouseholdPage> {
             'Bedarf: ${_quantity(item['needed'])}, vorhanden: ${_quantity(item['inStock'])}'),
           controlAffinity:ListTileControlAffinity.leading),
         if(item['manual']==true)Align(alignment:Alignment.centerRight,child:TextButton(
-          onPressed:_cached?null:() => _command((api)=>api.householdDelete(
+          onPressed:() => _command((api)=>api.householdDelete(
             'shopping/manual/${(item['key'] as String).substring(7)}')),
-          child:const Text('Manuellen Artikel entfernen'))),
+          child:const Text('Entfernen'))),
       ])),
       const SizedBox(height:12),
-      FilledButton.icon(onPressed:_cached||_pending?null:_buyChecked,
+      FilledButton.icon(onPressed:_pending?null:_buyChecked,
         icon:const Icon(Icons.shopping_bag_outlined),label:const Text('Abgehakten Einkauf bestätigen')),
-      const SizedBox(height:12),
-      const Text('Abhaken allein verändert keine Bestände. Erst „Einkauf bestätigen“ bucht die Mengen. Unbekannten Vorrat bitte zuvor kontrollieren.'),
+
     ]);
   }
 
@@ -467,45 +435,44 @@ class _HouseholdPageState extends State<HouseholdPage> {
     final prepared=_list(_snapshot?['prepared']);
     return ListView(padding:const EdgeInsets.all(14),children:[
       _headerActions(),
-      Text('Lebensmittelvorrat',style:Theme.of(context).textTheme.titleMedium),
+      Text('Vorrat',style:Theme.of(context).textTheme.titleMedium),
       const SizedBox(height:12),
-      OutlinedButton.icon(onPressed:_cached||_pending?null:_addStock,
+      OutlinedButton.icon(onPressed:_pending?null:_addStock,
         icon:const Icon(Icons.add),label:const Text('Bestand erfassen')),
-      if(lots.isEmpty)const ListTile(title:Text('Noch keine Rohwaren erfasst. Ohne Bestandserfassung kann Kochen nicht abgebucht werden.')),
+      if(lots.isEmpty)const ListTile(title:Text('Noch kein Vorrat erfasst')),
       for(final lot in lots)Card(child:ListTile(
         title:Text('${lot['foodName']} · ${_quantity(lot['quantity'])} ${lot['unit']}'),
         subtitle:Text('${lot['location']}${lot['expiresOn']!=null?' · MHD ${lot['expiresOn']}':''}'),
         trailing:IconButton(icon:const Icon(Icons.edit),tooltip:'Bestand korrigieren',
-          onPressed:_cached||_pending?null:()=>_adjust(lot)),
+          onPressed:_pending?null:()=>_adjust(lot)),
       )),
       const SizedBox(height:20),
-      Text('Fertig gekochte Portionen',style:Theme.of(context).textTheme.titleMedium),
+      Text('Fertige Portionen',style:Theme.of(context).textTheme.titleMedium),
       if(prepared.isEmpty)const ListTile(title:Text('Noch keine fertigen Portionen vorhanden.')),
       for(final batch in prepared)Card(child:ListTile(
         title:Text('${batch['recipeTitle']} · ${batch['portions']} Portionen'),
         subtitle:Text('${batch['location']}${batch['expiresOn']!=null?' · MHD ${batch['expiresOn']}':''}'),
         trailing:Wrap(children:[
           IconButton(tooltip:'Portionen umlagern / einfrieren',
-            onPressed:_cached||_pending?null:()=>_movePrepared(batch),
+            onPressed:_pending?null:()=>_movePrepared(batch),
             icon:const Icon(Icons.ac_unit)),
-          TextButton(onPressed:_cached||_pending?null:()=>_eat(batch),child:const Text('Gegessen')),
+          TextButton(onPressed:_pending?null:()=>_eat(batch),child:const Text('Gegessen')),
         ]),
       )),
-      const SizedBox(height:12),
-      const Text('„Gegessen“ reduziert nur fertige Portionen. Rohwaren wurden bereits beim Kochen abgebucht.'),
+
     ]);
   }
 
   @override
-  Widget build(BuildContext context) => DefaultTabController(length:3, child:Scaffold(
-    appBar:AppBar(title:const Text('Haushaltsplanung'),actions:[
-      IconButton(tooltip:'NAS-Daten aktualisieren',onPressed:_refresh,icon:const Icon(Icons.refresh)),
+  Widget build(BuildContext context) => DefaultTabController(length:3,initialIndex:widget.initialTab,child:Scaffold(
+    appBar:AppBar(title:const Text('Mein Haushalt'),actions:[
+      IconButton(tooltip:'Aktualisieren',onPressed:_refresh,icon:const Icon(Icons.refresh)),
     ],bottom:const TabBar(tabs:[Tab(text:'Woche',icon:Icon(Icons.calendar_month)),
       Tab(text:'Einkauf',icon:Icon(Icons.shopping_cart_outlined)),
       Tab(text:'Vorrat',icon:Icon(Icons.inventory_2_outlined))])),
     body: _snapshot==null
       ? Center(child:_loading?const CircularProgressIndicator():
-          Text(_message??'Keine Daten verfügbar. Melde dich über das Wolkensymbol an.'))
+          Text(_message??'Keine Daten vorhanden.'))
       : Column(children:[
           if(_loading)const LinearProgressIndicator(minHeight:2),
           Expanded(child:TabBarView(children:[_planTab(),_shoppingTab(),_pantryTab()])),
