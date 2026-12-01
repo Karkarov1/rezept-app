@@ -1,0 +1,9 @@
+
+# Generated Flutter files
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+.idea/
+*.iml
