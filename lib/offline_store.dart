@@ -56,10 +56,10 @@ class OfflineStore {
         'photos': <String, dynamic>{},
         'settings': <String, dynamic>{},
         'tasks': [
-          {'id': 'default-vacuum', 'title': 'Staubsaugen', 'intervalDays': 4, 'lastDone': null},
+          {'id': 'default-vacuum', 'title': 'Staubsaugen', 'intervalDays': 7, 'lastDone': null},
           {'id': 'default-laundry', 'title': 'Wäsche waschen', 'intervalDays': 4, 'lastDone': null},
           {'id': 'default-tidy', 'title': 'Aufräumen', 'intervalDays': 4, 'lastDone': null},
-          {'id': 'default-hair', 'title': 'Haare schneiden (inkl. Bart)', 'intervalDays': 4, 'lastDone': null},
+          {'id': 'default-hair', 'title': 'Haare schneiden (inkl. Bart)', 'intervalDays': 7, 'lastDone': null},
         ],
         'createdAt': DateTime.now().toUtc().toIso8601String(),
       };
