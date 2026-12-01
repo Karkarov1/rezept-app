@@ -1,0 +1,31 @@
+name: Einmalige Quellcode-Migration
+on:
+  push:
+    branches: [refactor/flutter-source]
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.event.head_commit.message != 'chore: import Flutter source files from v0.4.0'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Quellcode aus bestehendem Release übernehmen
+        run: |
+          set -euo pipefail
+          unzip -q rezept_app_flutter_prototyp_v0_4_0.zip -d /tmp/rezept-source
+          cp -a /tmp/rezept-source/rezept_app_flutter_prototyp/lib .
+          cp -a /tmp/rezept-source/rezept_app_flutter_prototyp/test .
+          cp /tmp/rezept-source/rezept_app_flutter_prototyp/pubspec.yaml .
+          cp /tmp/rezept-source/rezept_app_flutter_prototyp/analysis_options.yaml .
+          cp /tmp/rezept-source/rezept_app_flutter_prototyp/CHANGELOG.md .
+          cp /tmp/rezept-source/rezept_app_flutter_prototyp/README_HAUSHALT.md .
+          sed -i 's/mainAxisSize:MainAxisSize.min,//g' lib/household_page.dart
+          printf '\n# Generated Flutter files\n.dart_tool/\n.packages\n.pub-cache/\n.pub/\nbuild/\n.idea/\n*.iml\n' > .gitignore
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add lib test pubspec.yaml analysis_options.yaml CHANGELOG.md README_HAUSHALT.md .gitignore
+          git commit -m 'chore: import Flutter source files from v0.4.0'
+          git push
