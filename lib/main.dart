@@ -200,7 +200,7 @@ class _RecipeHomePageState extends State<RecipeHomePage> {
     try {
       await _upsert(created);
     } catch (e) {
-      _showError(e);
+      _showMessage('$e');
     }
   }
 
