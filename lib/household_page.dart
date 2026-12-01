@@ -272,16 +272,49 @@ class _HouseholdPageState extends State<HouseholdPage> {
 
   Future<void> _buyChecked() async {
     final selected=_list(_snapshot?['shopping']).where((x)=>x['checked']==true).toList();
-    if(selected.isEmpty){_notice('Zuerst die gekauften Artikel abhaken.');return;}
+    if(selected.isEmpty){_notice('Zuerst gekaufte Artikel abhaken.');return;}
     final location=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(
-      title:const Text('Lagerort für diese Einkäufe'),
-      children:_locations.map((x)=>SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,x),child:Text(x))).toList(),
+      title:const Text('Lagerort'),
+      children:_locations.map((x)=>SimpleDialogOption(
+        onPressed:()=>Navigator.pop(ctx,x),child:Text(x))).toList(),
     ));
     if(location==null)return;
-    if(!await _confirm('Einkauf bestätigen',
-      '${selected.length} Artikel als tatsächlich gekauft buchen? Es werden nur die angezeigten Mengen erfasst.'))return;
+    final store=TextEditingController();
+    final prices={for(final item in selected)
+      item['key'] as String: TextEditingController()};
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('Einkauf bestätigen'),
+      content:SizedBox(width:450,child:SingleChildScrollView(child:Column(
+        mainAxisSize:MainAxisSize.min,children:[
+          TextField(controller:store,decoration:const InputDecoration(labelText:'Geschäft')),
+          const SizedBox(height:12),
+          for(final item in selected)Padding(padding:const EdgeInsets.only(bottom:10),
+            child:TextField(controller:prices[item['key']]!,
+              keyboardType:const TextInputType.numberWithOptions(decimal:true),
+              decoration:InputDecoration(labelText:'${item['foodName']} · Preis (€)'),
+            )),
+        ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Abbrechen')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Buchen'))],
+    ));
+    final priceValues=<String,double>{};
+    var invalid=false;
+    for(final entry in prices.entries){
+      final raw=entry.value.text.trim();
+      if(raw.isNotEmpty){
+        final amount=double.tryParse(raw.replaceAll(',','.'));
+        if(amount==null || !amount.isFinite || amount<0) invalid=true;
+        else priceValues[entry.key]=amount;
+      }
+      entry.value.dispose();
+    }
+    final shop=store.text.trim();store.dispose();
+    if(confirmed!=true)return;
+    if(invalid){_notice('Ungültiger Preis. Keine Buchung erfolgt.');return;}
     await _idempotent('purchases/confirm',{
-      'weekStart':_date(_week),'location':location,'checkedItemKeys':selected.map((x)=>x['key']).toList()});
+      'weekStart':_date(_week),'location':location,'store':shop,
+      'prices':priceValues,'checkedItemKeys':selected.map((x)=>x['key']).toList(),
+    });
   }
 
   Future<void> _cook(Map<String,dynamic> plan) async {
