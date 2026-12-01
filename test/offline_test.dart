@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:rezept_app/offline_store.dart';
@@ -36,7 +38,7 @@ void main() {
 
   test('old recipe JSON is read as recipes-only backup', () {
     final json=encodeRecipeBackup([Recipe.schinkenKaeseToast]);
-    final candidate=FullBackup.parse(json.codeUnits);
+    final candidate=FullBackup.parse(utf8.encode(json));
     expect(candidate.recipesOnly,true);
     expect(candidate.recipeCount,1);
   });
