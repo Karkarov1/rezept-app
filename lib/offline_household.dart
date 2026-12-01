@@ -56,6 +56,15 @@ class LocalHouseholdApi {
         }
       }
     }
+    // Keep a minimum reserve after the planned meals have been cooked.
+    final rules = _rows((state['settings'] as Map?)?['minimumStocks']);
+    for (final rule in rules) {
+      final name = rule['foodName'] as String;
+      final unit = rule['unit'] as String;
+      final key = _key(name, unit);
+      needed.putIfAbsent(key, () => {'foodName':name,'unit':unit,'needed':0.0});
+      needed[key]!['needed'] = _num(needed[key]!['needed']) + _num(rule['amount']);
+    }
     final result = <Map<String, dynamic>>[];
     for (final entry in needed.entries) {
       final wanted = _num(entry.value['needed']);
@@ -99,6 +108,7 @@ class LocalHouseholdApi {
     return {'plans':plans,
       'pantry':_rows(state['pantry']).where((p)=>_num(p['quantity'])>0).toList(),
       'prepared':prepared,'shopping':shopping(state,week),
+      'minimumStocks':_rows((state['settings'] as Map?)?['minimumStocks']),
       'journalCount':_rows(state['journal']).length};
   }
 
@@ -183,6 +193,21 @@ class LocalHouseholdApi {
         for (final key in keys) checked.remove(key);
         state['checkedShopping']=checked;
         break;
+      case 'minimum/set':
+        final name = (data['foodName'] as String? ?? '').trim();
+        final unit = data['unit'] as String? ?? '';
+        final amount = data['amount'];
+        if (name.isEmpty || !['g','ml','pcs'].contains(unit) ||
+            amount is! num || !amount.isFinite || amount < 0) {
+          throw const FormatException('Ungültiger Mindestbestand.');
+        }
+        final settings = Map<String,dynamic>.from(state['settings'] as Map? ?? {});
+        final rules = _rows(settings['minimumStocks']);
+        rules.removeWhere((r)=>_key(r['foodName'] as String,r['unit'] as String)==_key(name,unit));
+        if (amount > 0) rules.add({'foodName':name,'unit':unit,'amount':amount});
+        settings['minimumStocks']=rules;
+        state['settings']=settings;
+        break;
       case 'pantry/adjust':
         final lots = _collection(state,'pantry');
         final index = lots.indexWhere((lot)=>lot['id']==data['lotId']);
@@ -193,7 +218,7 @@ class LocalHouseholdApi {
           throw const FormatException('Ungültige Bestandsänderung.');
         }
         lot['quantity']=max(0,_num(lot['quantity'])+delta);
-        event(delta>0?'adjustment_in':'manual_consumption',
+        event(delta>0?'adjustment_in':(data['reason']=='waste'?'waste':'manual_consumption'),
           {'foodName':lot['foodName'],'unit':lot['unit'],
             'amount':delta.abs(),'location':lot['location']});
         break;
