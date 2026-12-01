@@ -1,28 +1,20 @@
-import 'package:shared_preferences/shared_preferences.dart';
+import 'offline_store.dart';
 import 'recipe.dart';
 
-/// Prototype-only local persistence.
-/// Android and browser storage are INDEPENDENT. There is NO NAS sync yet.
+/// Recipes share the same local transaction database as household data.
+/// The first opening imports old SharedPreferences recipes without deleting them.
 class RecipeStore {
-  static const _key = 'rezept_app_recipes_v1';
+  final OfflineStore _storage = OfflineStore.instance;
 
   Future<List<Recipe>> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getString(_key);
-    if (saved == null) {
-      final initial = <Recipe>[Recipe.schinkenKaeseToast];
-      await prefs.setString(_key, encodeRecipes(initial));
-      return initial;
-    }
-    // If decoding fails, do not overwrite potentially recoverable data.
-    return decodeRecipes(saved);
+    final state = await _storage.read();
+    return OfflineStore.rows(state['recipes'])
+        .map((item) => Recipe.fromJson(item)).toList();
   }
 
   Future<void> save(List<Recipe> recipes) async {
-    final prefs = await SharedPreferences.getInstance();
-    final ok = await prefs.setString(_key, encodeRecipes(recipes));
-    if (!ok) {
-      throw StateError('Rezepte konnten nicht lokal gespeichert werden.');
-    }
+    await _storage.update((state) {
+      state['recipes'] = recipes.map((recipe) => recipe.toJson()).toList();
+    });
   }
 }
