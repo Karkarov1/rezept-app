@@ -60,7 +60,7 @@ void main() {
     });
     final after=await storage.read();
     final amounts={for(final p in OfflineStore.rows(after['pantry'])):
-      p['foodName'] as String: (p['quantity'] as num).toDouble()};
+      (p['foodName'] as String): (p['quantity'] as num).toDouble()};
     expect(amounts['Toastbrot'],50);
     expect(amounts['Gouda'],20);
     expect(amounts['Toastschinken'],30);
